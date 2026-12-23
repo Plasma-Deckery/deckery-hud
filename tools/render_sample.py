@@ -113,6 +113,40 @@ SAMPLES = {
         "trackpads": {"left": {}, "right": {}, "gesture": {}},
         "sticks": {},
     },
+    # Labels from an app config that span several lines ("\n") or are too
+    # long for the space beside the controller — they wrap and push the
+    # rows below them down instead of running into them or off the HUD.
+    "multiline_labels": {
+        "context": {
+            "config_stack": ["Steam Deck", "Editor"],
+            "active_app": "Editor",
+            "held_modifiers": ["BTN_TL"],
+            "active_buttons": ["BTN_TL"],
+            "active_outputs": [{"key": "KEY_LEFTCTRL", "silent": False}],
+            "available_modifiers": {
+                "BTN_TL": {"has_app_combos": True},
+                "BTN_TL2": {"has_app_combos": False},
+            },
+            "paused": False,
+            "gaming_mode": False,
+            "analog_state_export": False,
+        },
+        "bindings": {
+            "BTN_TL":     {"action": ["KEY_LEFTCTRL"], "kind": "remap", "label": "Ctrl\n(with wheel: zoom)", "origin": "Editor", "silent": False},
+            "BTN_TL2":    {"action": ["KEY_LEFTSHIFT"], "kind": "remap", "label": "Shift\n(stick ←→ scrolls sideways)", "origin": "Editor", "silent": False},
+            "BTN_THUMBL": {"action": ["KEY_LEFTCTRL", "KEY_L"], "kind": "remap", "label": "Ctrl+L\nStick: ↑↓ wheel\n← undo, → redo", "origin": "Editor", "silent": False},
+            "BTN_THUMBR": {"action": ["BTN_MIDDLE"], "kind": "remap", "label": "Pan view\n(wheel up/down)", "origin": "Editor", "silent": False},
+            "BTN_NORTH":  {"action": ["KEY_SPACE"], "kind": "remap", "label": "Space — hold to pan the canvas while the left stick moves the pointer", "origin": "Editor", "silent": False},
+            "BTN_SOUTH":  {"action": ["KEY_ENTER"], "kind": "remap", "label": None, "origin": "Steam Deck", "silent": False},
+        },
+        "modifier_active": {
+            "BTN_DPAD_LEFT": {"action": ["KEY_LEFTCTRL", "KEY_Z"], "kind": "remap", "label": "Undo\n(hold to repeat)", "origin": "Editor", "silent": False},
+        },
+        "last_action": {"type": "keys", "value": [], "ts": 0.0},
+        "gaming_mode_trigger": {"key": "BTN_BASE", "label": "Gaming Mode"},
+        "trackpads": {"left": {}, "right": {}, "gesture": {}},
+        "sticks": {},
+    },
     "gaming_mode_and_analog": {
         "context": {
             "config_stack": ["Steam Deck"],

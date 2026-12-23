@@ -5,9 +5,10 @@ Owns _BTNS, _SORT_Y, _SHOW_ALL, and all callout drawing logic.
 
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
-from layout import _FX, _FY, _FS, _BX, _BY, _BS, _AX_L, _AX_R
-from helpers import _K, _fmt, _txt, _txt_size, _txt_icon, _txt_icon_size, _icon_indent
+from layout import HUD_W, _FX, _FY, _FS, _BX, _BY, _BS, _AX_L, _AX_R
+from helpers import _K, _fmt, _txt, _txt_size, _txt_lines, _txt_icon, _icon_indent, TextLines
 import theme
 from viewmodel import split_icon
 from viewmodel import classify_all, pad_legend_vm
@@ -165,14 +166,80 @@ def draw_callouts(cr, state):
     rf.append(_Callout((rf[-1].sort_y if rf else _FY) + _ROW, *_rpad_dot, "RPad", pv.rpad_label,
                        bound=True, active=pv.rpad_active, active_mod=pv.gesture, show_dot=False))
 
-    _callouts(cr, lf, "left",  _AX_L)
-    _callouts(cr, lb, "left",  _AX_L)
-    _callouts(cr, rf, "right", _AX_R)
-    _callouts(cr, rb, "right", _AX_R)
+    # A label wraps rather than run past the HUD's edge; _LABEL_EDGE keeps
+    # room for the modifier diamond beyond it.
+    max_l = _AX_L - 6 - _LABEL_EDGE
+    max_r = HUD_W - _AX_R - 6 - _LABEL_EDGE
+    _callouts(cr, lf, "left",  _AX_L, max_w=max_l)
+    _callouts(cr, lb, "left",  _AX_L, max_w=max_l)
+    _callouts(cr, rf, "right", _AX_R, max_w=max_r)
+    _callouts(cr, rb, "right", _AX_R, max_w=max_r)
+
+
+# Space a label leaves to the edge it runs toward: the modifier diamond
+# (8 px past the text, 3 px wide) plus a little air.
+_LABEL_EDGE = 16
+
+
+def _label(e, icons):
+    """The text a row draws for `e`, and whether it draws it at all."""
+    action = e.action if icons else split_icon(e.action)[1]
+    label = f"{e.name}: {action}" if e.show_name else action
+    # When the main row has nothing real to say ("—") and there's a
+    # sub_label waiting to take its place, skip the "—" entirely and let
+    # the sub_label sit flush with the dot (same ly) instead of being
+    # pushed to a second line below an empty row — e.g. BTN_BASE with no
+    # binding still has its Gaming Mode hint, and that hint should read
+    # flush with the QAM pill, not dangling under a blank "—" line.
+    return label, not (e.sub_label and action == "—")
+
+
+class _RowText(NamedTuple):
+    """A row's text, measured once: what _callouts lays out and draws."""
+    label: str
+    show_main: bool
+    lines: TextLines   # the label's lines; widths include an icon's slot
+    below: int         # how far its last line sits below its first
+    grow: int          # how far the row reaches below a one-line row
+
+
+def _measure_label(cr, label, size, icons, max_w):
+    """_txt_lines for a label as _callouts draws it: with icons, the text
+    after the icon wraps in what the icon's slot leaves, and every line is
+    indented by that slot."""
+    ind = 0
+    if icons:
+        icon, rest = split_icon(label)
+        if icon is not None:
+            ind = _icon_indent(cr, label, size)
+            label = rest
+            if max_w is not None:
+                max_w -= ind
+    t = _txt_lines(cr, label, size, max_w=max_w)
+    return t._replace(width=t.width + ind, line_ws=tuple(w + ind for w in t.line_ws))
+
+
+def _row_text(cr, e, size, icons, max_w):
+    """Measure `e`'s row. A label from a config can carry "\\n" or wrap at
+    max_w; the row grows by its extra lines (and those of its sub_label or
+    note), so the rows below move down instead of the text running into
+    them."""
+    label, show_main = _label(e, icons)
+    lines = _measure_label(cr, label, size, icons, max_w)
+    below = lines.height - lines.first_h if show_main else 0
+    grow = below
+    if e.sub_label:
+        t = _txt_lines(cr, e.sub_label, size, max_w=max_w)
+        grow += t.height - t.first_h
+    elif e.note and show_main:
+        ind = _icon_indent(cr, label, size) if icons else 0
+        t = _txt_lines(cr, e.note, size - 3, max_w=None if max_w is None else max_w - ind)
+        grow += t.height - t.first_h
+    return _RowText(label, show_main, lines, below, grow)
 
 
 def _callouts(cr, entries, side, ax, size=10, row=22, straight=False, y_nudge=0, anchor_row=None,
-              icons=False):
+              icons=False, max_w=None):
     """straight=True skips the usual auto-stacked vertical centering and
     routes each entry's row at its own dot's y instead — the dot→text line
     degenerates to one straight horizontal segment (no diagonal-then-elbow)
@@ -198,11 +265,16 @@ def _callouts(cr, entries, side, ax, size=10, row=22, straight=False, y_nudge=0,
     slot at the line's end instead of drawing the label as plain text — see
     helpers._txt_icon. Split renderer only; classic drops the icon and shows
     the label exactly as before — its rows already run to the canvas edge
-    (R4's would push its modifier diamond off it)."""
+    (R4's would push its modifier diamond off it).
+
+    max_w: widest a label may run from the anchor, px. A longer one wraps
+    onto more lines (see helpers._text_layout). Multi-line labels — wrapped
+    or with "\\n" from the config — keep their first line on the row's own
+    y and the rest hanging below, and the rows after them move down by as
+    much. None: no wrapping, as before."""
     if not entries:
         return
     label_txt = _txt_icon if icons else _txt
-    label_size = _txt_icon_size if icons else _txt_size
 
     ROW       = row
     SUB_EXTRA = row   # extra row height reserved for an entry's sub_label line
@@ -212,7 +284,10 @@ def _callouts(cr, entries, side, ax, size=10, row=22, straight=False, y_nudge=0,
     # Row heights vary: an entry with a sub_label (Gaming Mode's second line
     # under BTN_BASE) reserves an extra ROW so the following entries don't
     # overlap it. Precompute cumulative offsets instead of a uniform i * ROW.
-    heights = [ROW + (SUB_EXTRA if e.sub_label or e.note else 0) for e in entries]
+    # A label spanning several lines grows its row by those lines.
+    texts   = [_row_text(cr, e, size, icons, max_w) for e in entries]
+    heights = [ROW + (SUB_EXTRA if e.sub_label or e.note else 0) + rt.grow
+               for e, rt in zip(entries, texts)]
     total   = sum(heights)
     offsets = []
     acc     = 0
@@ -223,14 +298,15 @@ def _callouts(cr, entries, side, ax, size=10, row=22, straight=False, y_nudge=0,
     ys  = [e.sort_y for e in entries]
     mid = (ys[0] + ys[-1]) / 2
     if anchor_row is not None:
-        anchor_heights = [anchor_row + (anchor_row if e.sub_label or e.note else 0) for e in entries]
+        anchor_heights = [anchor_row + (anchor_row if e.sub_label or e.note else 0) + rt.grow
+                          for e, rt in zip(entries, texts)]
         anchor_total = sum(anchor_heights)
         t0 = mid - anchor_total / 2 + y_nudge
     else:
         t0 = mid - total / 2 + y_nudge
 
     for i, e in enumerate(entries):
-        bx, by, name, action = e.dot_x, e.dot_y, e.name, e.action
+        bx, by = e.dot_x, e.dot_y
         layer_override, bound, active = e.layer_override, e.bound, e.active
         active_mod, is_combo, is_hint = e.active_mod, e.is_combo, e.is_hint
         is_avail_mod, is_avail_app_mod = e.is_avail_mod, e.is_avail_app_mod
@@ -319,54 +395,51 @@ def _callouts(cr, entries, side, ax, size=10, row=22, straight=False, y_nudge=0,
 
         # ── Label ─────────────────────────────────────────────────────────────
         cr.set_source_rgba(*text_col)
-        if not icons:
-            action = split_icon(action)[1]
-        label = f"{name}: {action}" if e.show_name else action
-        # When the main row has nothing real to say ("—") and there's a
-        # sub_label waiting to take its place, skip the "—" entirely and let
-        # the sub_label sit flush with the dot (same ly) instead of being
-        # pushed to a second line below an empty row — e.g. BTN_BASE with no
-        # binding still has its Gaming Mode hint, and that hint should read
-        # flush with the QAM pill, not dangling under a blank "—" line.
-        show_main = not (sub_label and action == "—")
+        rt = texts[i]
+        label, show_main, below = rt.label, rt.show_main, rt.below
+        # The first line sits on ly — where the callout line ends — and any
+        # further lines hang below it (va="first"), `below` px further down.
         if show_main:
             if side == "left":
-                label_txt(cr, ax - 6, ly, label, size, ha="right", va="mid")
+                label_txt(cr, ax - 6, ly, label, size, ha="right", va="first", max_w=max_w)
             else:
-                label_txt(cr, ax + 6, ly, label, size, ha="left",  va="mid")
+                label_txt(cr, ax + 6, ly, label, size, ha="left",  va="first", max_w=max_w)
 
         # ── Gaming Mode sub-label — second line below BTN_BASE's normal
         # callout, unless that callout was skipped above, in which case this
         # takes its place at ly directly. Magenta signal colour; full opacity
         # when Gaming Mode is active, dimmed when inactive — mirrors the
         # on/off state of the mode itself.
+        # A one-line label's height (as before) plus its further lines.
+        line_h = _txt_size(cr, label.split("\n")[0], size)[1] if (sub_label or e.note) else 0
         if sub_label:
-            sy2 = ly + _txt_size(cr, label, size)[1] + 3 if show_main else ly
+            sy2 = ly + line_h + below + 3 if show_main else ly
             # off: dimmed even at full emphasis — it shows the mode's state
             cr.set_source_rgba(*C_GAME, 1.0 if sub_active else 0.4 + 0.3 * (1 - t.text_dim))
             if side == "left":
-                _txt(cr, ax - 6, sy2, sub_label, size, ha="right", va="mid")
+                _txt(cr, ax - 6, sy2, sub_label, size, ha="right", va="first", max_w=max_w)
             else:
-                _txt(cr, ax + 6, sy2, sub_label, size, ha="left",  va="mid")
+                _txt(cr, ax + 6, sy2, sub_label, size, ha="left",  va="first", max_w=max_w)
 
         # ── Binding note (B-18) — smaller, dimmed line under the action:
         # a remark on how to use it, not a second action. Only the split
         # renderer sets it; classic never does.
         elif e.note and show_main:
-            ny = ly + _txt_size(cr, label, size)[1] + 1
+            ny = ly + line_h + below + 1
             ind = _icon_indent(cr, label, size) if icons else 0
+            note_w = None if max_w is None else max_w - ind
             cr.set_source_rgba(*ink, t.emph(0.5))
             if side == "left":
-                _txt(cr, ax - 6 - ind, ny, e.note, size - 3, ha="right", va="mid")
+                _txt(cr, ax - 6 - ind, ny, e.note, size - 3, ha="right", va="first", max_w=note_w)
             else:
-                _txt(cr, ax + 6 + ind, ny, e.note, size - 3, ha="left",  va="mid")
+                _txt(cr, ax + 6 + ind, ny, e.note, size - 3, ha="left",  va="first", max_w=note_w)
 
         # ── Conflict accent: yellow underline beneath a teal label that is also
         # modifier-activated (app-specific override unlocked by a held modifier) ──
         if conflict:
-            pw, _  = label_size(cr, label, size)
+            pw     = rt.lines.line_ws[-1]        # under the last line, as wide as it
             _, ph  = _txt_size(cr, "Ag", size)   # stable reference — avoids ☰ metric quirks
-            uy = ly + ph / 2 - 1.0
+            uy = ly + ph / 2 - 1.0 + below      # under the label's last line
             if side == "left":
                 ux0, ux1 = ax - 6 - pw, ax - 6
             else:
@@ -388,7 +461,8 @@ def _callouts(cr, entries, side, ax, size=10, row=22, straight=False, y_nudge=0,
         # override) — same signal language as the teal label + amber underline
         # used for conflict bindings. Redundant under a teal fill, so skipped.
         if is_avail_mod:
-            pw, _ = label_size(cr, label, size)
+            # Beside the line it shares a row with — the label's first.
+            pw = rt.lines.line_ws[0]
             r = 3
             if side == "left":
                 dot_x = ax - 6 - pw - 8

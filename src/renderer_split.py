@@ -22,7 +22,7 @@ import cairo
 from helpers import (_rrect, _filled_button, _txt, _txt_icon, _icon_indent, _txt_smooth, _txt_size, _pill_row,
                      capture_text_boxes, _breeze_icon, _THEMED_PAD)
 from viewmodel import classify_all, pad_legend_vm, PadLegendVM
-from callouts import _BTNS, _callouts, _Callout, _btn_short, _SHOW_ALL
+from callouts import _BTNS, _callouts, _Callout, _btn_short, _SHOW_ALL, _LABEL_EDGE
 from trackpads import _draw_pad, _draw_stick, _LPAD, _RPAD, _LSTICK, _RSTICK
 from clusters import CLUSTERS, CLUSTER_BUTTONS, LEFT_STACK, RIGHT_STACK
 from layout_split import (compute_layout, center_badge_rect, center_close_rect, center_classic_rect,
@@ -461,7 +461,8 @@ def _get_group_layer(element, content, vms, pv, anchor_x_val, sw, sh, active_pre
         _render_part_cluster(cr, cluster, *tx, gvms, active_press=active_press, pv=pv,
                              element=element)
         _draw_cluster_callouts(cr, side, cluster, tx, vms, pv, anchor_x_val,
-                               shown=shown, pad_row=element.kind == "pad")
+                               shown=shown, pad_row=element.kind == "pad",
+                               max_w=_legend_max_w(anchor_x_val, sw))
 
     _t0 = time.perf_counter()
     with capture_text_boxes() as cap:
@@ -1669,7 +1670,17 @@ _HIDDEN_PAD_LEGEND = {"Disabled"}
 _ICON_PAD_LEGEND = {"Mt Trackpad"}
 
 
-def _draw_cluster_callouts(cr, side, name, tx, vms, pv, ax, shown=None, pad_row=True):
+def _legend_max_w(ax, sw):
+    """Widest a legend label may run inward from its anchor at ax: up to
+    the middle of the screen, less the 6 px _callouts keeps between anchor
+    and text and _LABEL_EDGE for a modifier diamond — so a long label from
+    a config wraps there instead of crossing into the other side's legend.
+    The two sides' labels then stay 2 * _LABEL_EDGE apart."""
+    return max(40, abs(sw / 2 - ax) - 6 - _LABEL_EDGE)
+
+
+def _draw_cluster_callouts(cr, side, name, tx, vms, pv, ax, shown=None, pad_row=True,
+                           max_w=None):
     """Legend rows for one cluster. shown narrows them to a set of button
     keys (None = all); pad_row decides whether the pad's mode row shows.
     Rows left out are still laid out (hidden=True), so the ones drawn sit
@@ -1812,7 +1823,7 @@ def _draw_cluster_callouts(cr, side, name, tx, vms, pv, ax, shown=None, pad_row=
     row = 22 if is_four else 26
     anchor_row = 38 if is_four else None
     _callouts(cr, entries, text_side, ax, size=13, row=row, straight=straight,
-              y_nudge=y_nudge, anchor_row=anchor_row, icons=True)
+              y_nudge=y_nudge, anchor_row=anchor_row, icons=True, max_w=max_w)
 
     if pad_icon is not None:
         # No legend row at all here on request — no dot, no line out to
