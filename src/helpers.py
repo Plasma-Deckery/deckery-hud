@@ -14,6 +14,7 @@ gi.require_version('PangoCairo', '1.0')
 from gi.repository import Pango, PangoCairo
 import cairo
 import math
+from typing import NamedTuple
 
 import theme
 
@@ -201,15 +202,47 @@ def _glass_pill(cr, x, y, w, h, r, g):
         cr.restore()
 
 
-def _txt(cr, x, y, text, size=12, bold=False, ha="left", va="top"):
-    lo = PangoCairo.create_layout(cr)
-    lo.set_font_description(_font(size, bold))
-    _set_text(lo, text)
-    pw, ph = lo.get_pixel_size()
+_ALIGN = {"left": Pango.Alignment.LEFT, "center": Pango.Alignment.CENTER,
+          "right": Pango.Alignment.RIGHT}
+
+
+def _text_layout(cr, text, size=12, bold=False, ha="left", max_w=None, weight=None):
+    """A layout for `text` as _txt draws it. Lines of a multi-line text
+    ("\n" in a config label) line up on the anchor side — flush right
+    for ha="right" — and, given max_w, a line wider than max_w px wraps
+    (at a word, or inside one that alone is too wide) instead of running
+    past it."""
+    lo = _layout(cr, text, size, bold, weight)
+    lo.set_alignment(_ALIGN.get(ha, Pango.Alignment.LEFT))
+    if max_w is not None and lo.get_pixel_size()[0] > max_w:
+        lo.set_width(int(max(1, max_w) * Pango.SCALE))
+        lo.set_wrap(Pango.WrapMode.WORD_CHAR)
+    return lo
+
+
+def _first_line_h(lo):
+    """Logical height of a layout's first line, px."""
+    return lo.get_line_readonly(0).get_pixel_extents()[1].height
+
+
+def _top_y(lo, y, va):
+    """Top of `lo` drawn at (y, va). va="first" puts the middle of the first
+    line on y — a multi-line label then reads on the same row as a
+    one-line one, the rest of it hanging below."""
+    ph = lo.get_pixel_size()[1]
+    if va == "first":
+        return y - _first_line_h(lo) / 2
+    return y - (ph if va == "bottom" else ph / 2 if va == "mid" else 0)
+
+
+def _txt(cr, x, y, text, size=12, bold=False, ha="left", va="top", max_w=None):
+    lo = _text_layout(cr, text, size, bold, ha, max_w)
+    logical = lo.get_pixel_extents()[1]
+    lx, pw, ph = logical.x, logical.width, logical.height
     tx = x - (pw if ha == "right" else pw / 2 if ha == "center" else 0)
-    ty = y - (ph if va == "bottom" else ph / 2 if va == "mid" else 0)
+    ty = _top_y(lo, y, va)
     _note_box(cr, tx, ty, pw, ph, text)
-    cr.move_to(tx, ty)
+    cr.move_to(tx - lx, ty)
     PangoCairo.show_layout(cr, lo)
 
 
@@ -251,12 +284,29 @@ def _txt_smooth(cr, x, y, text, size=12, bold=False, ha="center", va="mid"):
     cr.fill()
 
 
-def _txt_size(cr, text, size=12, bold=False):
-    """Return (pixel_width, pixel_height) of text without drawing."""
-    lo = PangoCairo.create_layout(cr)
-    lo.set_font_description(_font(size, bold))
-    _set_text(lo, text)
-    return lo.get_pixel_size()
+def _txt_size(cr, text, size=12, bold=False, max_w=None):
+    """Return (pixel_width, pixel_height) of text without drawing — as
+    wrapped to max_w when given (see _text_layout)."""
+    logical = _text_layout(cr, text, size, bold, max_w=max_w).get_pixel_extents()[1]
+    return logical.width, logical.height
+
+
+class TextLines(NamedTuple):
+    """What _txt_lines measures: the text's box, the height of its first
+    line, and the width of each line."""
+    width: int
+    height: int
+    first_h: int
+    line_ws: tuple
+
+
+def _txt_lines(cr, text, size=12, bold=False, max_w=None):
+    """Measure `text` line by line as _txt draws it (wrapped to max_w) —
+    one layout for everything a multi-line label's row needs."""
+    lo = _text_layout(cr, text, size, bold, max_w=max_w)
+    logical = lo.get_pixel_extents()[1]
+    line_ws = tuple(line.get_pixel_extents()[1].width for line in lo.get_lines_readonly())
+    return TextLines(logical.width, logical.height, _first_line_h(lo), line_ws)
 
 
 # Stand-ins for KDE's own Breeze icons (B-17). A label writes the Unicode
@@ -294,8 +344,7 @@ def _cap_mid(cr, y, text, size, va, bold=False, weight=None):
     where a label icon centres, so it sits in the middle of the line the
     eye reads rather than wherever its own font's metrics put it."""
     lo = _layout(cr, text, size, bold, weight)
-    ph = lo.get_pixel_size()[1]
-    ty = y - (ph if va == "bottom" else ph / 2 if va == "mid" else 0)
+    ty = _top_y(lo, y, va)
     cap = _layout(cr, "H", size, bold, weight).get_pixel_extents()[0].height
     return ty + lo.get_baseline() / Pango.SCALE - cap / 2
 
@@ -359,7 +408,7 @@ def _icon_slot(cr, icon, size):
     return max(_icon_width(cr, icon, size), round(size * 1.5)), round(size * 0.4)
 
 
-def _txt_icon(cr, x, y, text, size=12, ha="left", va="top", bold=False):
+def _txt_icon(cr, x, y, text, size=12, ha="left", va="top", bold=False, max_w=None):
     """_txt for a label that may carry a leading icon ("☀ Brightness Up",
     B-17). The icon sits at the anchor end — the side x is on, which in the
     split renderer is always the button's side — centred in a fixed slot,
@@ -367,10 +416,11 @@ def _txt_icon(cr, x, y, text, size=12, ha="left", va="top", bold=False):
     and right of it on the right half, mirrored like the layout. With
     ha="center" (a toast) icon and text centre as one. Either way the icon
     centres on the text's cap height (_cap_mid). Plain labels draw exactly
-    as _txt."""
+    as _txt. max_w (ha="left"/"right") bounds icon and text together
+    — see _text_layout."""
     icon, rest = split_icon(text)
     if icon is None:
-        _txt(cr, x, y, text, size, bold=bold, ha=ha, va=va)
+        _txt(cr, x, y, text, size, bold=bold, ha=ha, va=va, max_w=max_w)
         return
     cy = _cap_mid(cr, y, rest, size, va, bold)
     w = _icon_width(cr, icon, size)
@@ -383,7 +433,8 @@ def _txt_icon(cr, x, y, text, size=12, ha="left", va="top", bold=False):
     slot, gap = _icon_slot(cr, icon, size)
     sign = 1 if ha == "left" else -1
     _draw_icon_head(cr, x + sign * slot / 2 - w / 2, cy, icon, size, bold)
-    _txt(cr, x + sign * (slot + gap), y, rest, size, bold=bold, ha=ha, va=va)
+    _txt(cr, x + sign * (slot + gap), y, rest, size, bold=bold, ha=ha, va=va,
+         max_w=None if max_w is None else max_w - slot - gap)
 
 
 def _icon_indent(cr, text, size=12):
@@ -397,13 +448,13 @@ def _icon_indent(cr, text, size=12):
     return slot + gap
 
 
-def _txt_icon_size(cr, text, size=12):
+def _txt_icon_size(cr, text, size=12, max_w=None):
     """_txt_size of what _txt_icon draws for `text`."""
     icon, rest = split_icon(text)
     if icon is None:
-        return _txt_size(cr, text, size)
+        return _txt_size(cr, text, size, max_w=max_w)
     slot, gap = _icon_slot(cr, icon, size)
-    w, h = _txt_size(cr, rest, size)
+    w, h = _txt_size(cr, rest, size, max_w=None if max_w is None else max_w - slot - gap)
     return slot + gap + w, max(h, _txt_size(cr, icon, size)[1])
 
 
